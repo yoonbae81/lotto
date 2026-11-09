@@ -242,10 +242,11 @@ def run(playwright: Playwright, sr: ScriptReporter) -> dict:
         sr.stage("VERIFY_RESULT")
         print("Verifying success...")
         try:
-            page.wait_for_load_state("networkidle", timeout=T(5000))
+            page.wait_for_load_state("networkidle", timeout=T(10000))
         except Exception:
             pass
 
+        result_text = ""
         try:
             page.wait_for_function(
                 """
@@ -264,6 +265,7 @@ def run(playwright: Playwright, sr: ScriptReporter) -> dict:
                         "판매시간",
                         "판매가 마감",
                         "주문번호",
+                        "거래번호",
                     ];
                     return selectors.some((selector) => {
                         const el = document.querySelector(selector);
@@ -271,16 +273,21 @@ def run(playwright: Playwright, sr: ScriptReporter) -> dict:
                     }) || markers.some((marker) => text.includes(marker));
                 }
                 """,
-                timeout=T(30000),
+                timeout=T(60000),
             )
+            page.screenshot(path=str(RESULTS_DIR / f"pension720_result_{int(time.time())}.png"))
+            result_text = get_visible_result_text(page)
+            print(f"Result text: {result_text}")
         except Exception as e:
             print(f"Result UI did not appear in time: {e}")
-            page.screenshot(path=f"pension720_verify_failed_{int(time.time())}.png")
-            return {"processed_count": 0, "status": "unknown", "reason": "result_timeout"}
-
-        page.screenshot(path=str(RESULTS_DIR / f"pension720_result_{int(time.time())}.png"))
-        result_text = get_visible_result_text(page)
-        print(f"Result text: {result_text}")
+            # Fallback: try to read whatever is on the page now
+            try:
+                page.screenshot(path=f"pension720_verify_failed_{int(time.time())}.png")
+                result_text = page.locator("body").inner_text()
+                print(f"Fallback page text (first 1000 chars): {result_text[:1000]}")
+            except Exception:
+                result_text = ""
+            # Continue to failure handling below with the captured text
 
         failure_reason = detect_failure_reason(result_text)
         if failure_reason:
