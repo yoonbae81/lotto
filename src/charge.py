@@ -102,6 +102,27 @@ def parse_keypad(page: Page) -> dict:
     print(f"Keypad mapping: {sorted(number_map.keys())}")
     return number_map
 
+
+def _clear_keypad(page: Page) -> None:
+    """키패드의 '전체삭제' 버튼으로 이전 입력을 지운다 (실패 없어도 OK)."""
+    try:
+        for el in page.locator("img.kpd-data").all():
+            try:
+                txt = el.evaluate(
+                    "e => e.parentElement ? e.parentElement.textContent : ''")
+                if "전체삭제" in (txt or ""):
+                    box = el.bounding_box()
+                    if box:
+                        page.touchscreen.tap(
+                            box["x"] + box["width"] / 2,
+                            box["y"] + box["height"] / 2)
+                        time.sleep(0.3)
+                    break
+            except Exception:
+                continue
+    except Exception:
+        pass
+
 def charge_deposit(page: Page, amount: int) -> bool:
     """
     [간편충전] 기능을 사용하여 예치금을 충전합니다.
@@ -140,73 +161,52 @@ def charge_deposit(page: Page, amount: int) -> bool:
     if len(number_map) < 10:
         print(f"Keypad recognition incomplete ({len(number_map)}/10). Retrying crop logic...")
         # (Optinal: 추가 로직 넣을 수 있음)
-        
-    print(f"Entering PIN...")
-    # 시트에 따라 키패드가 재렌더링되면서 매핑된 img.kpd-data 요소가 detach될 수 있어,
-    # Tap 대상은 항상 DOM에서 다시 조회한 최신 요소를 사용한다.
-    from charge import parse_keypad as keypad_button_map
 
-    tapped = 0
-    for attempt in range(3):
-        # 매 시도마다 키패드 재파싱 (detach/재렌더링 대응)
+    print(f"Entering PIN...")
+    # PIN 키패드는 숫자 배치가 매번 무작위로 재배치된다. 매 시도마다 최신 DOM에서
+    # 다시 파싱하고 실제로 tap된 개수로 성공을 판정한다.
+    MAX_TAP_ATTEMPTS = 3
+    for attempt in range(1, MAX_TAP_ATTEMPTS + 1):
+        # PIN 입력 전 남아있는 앞 시도 입력 초기화
+        _clear_keypad(page)
+
         try:
-            number_map = keypad_button_map(page)
+            number_map = parse_keypad(page)
         except Exception as parse_err:
-            print(f"Keypad re-parse failed (attempt {attempt + 1}): {parse_err}")
+            print(f"[attempt {attempt}] keypad parse failed: {parse_err}")
             time.sleep(1)
             continue
 
+        if len(number_map) < 10:
+            print(f"[attempt {attempt}] keypad mapping incomplete ({len(number_map)}/10), retrying")
+            time.sleep(1)
+            continue
+
+        print(f"[attempt {attempt}] keypad mapping ready, tapping {len(CHARGE_PIN)} digits")
         tapped = 0
         for digit in CHARGE_PIN:
-            if digit in number_map:
-                box = number_map[digit].bounding_box()
-                page.touchscreen.tap(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
-                tapped += 1
-                time.sleep(0.5)
-            else:
-                print(f"Digit {digit} not found (attempt {attempt + 1})")
+            if digit not in number_map:
+                print(f"[attempt {attempt}] digit {digit} not found on keypad")
                 break
+            box = number_map[digit].bounding_box()
+            if not box:
+                print(f"[attempt {attempt}] digit {digit} has no bounding box")
+                break
+            page.touchscreen.tap(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+            tapped += 1
+            time.sleep(0.5)
 
         if tapped == len(CHARGE_PIN):
+            print(f"[attempt {attempt}] all {tapped} digits tapped, waiting for confirmation")
             break
 
-        # 미완성 PIN 초기화: 전체삭제 버튼 클릭
-        try:
-            clear_btn = page.locator("img.kpd-data").nth(0)
-            clear_txt = clear_btn.locator("xpath=..").inner_text(timeout=T(1000))
-        except Exception:
-            clear_txt = ""
-        cleared = False
-        for el in page.locator("img.kpd-data").all():
-            try:
-                txt = el.evaluate("e => e.parentElement ? e.parentElement.textContent : ''")
-                if "전체삭제" in (txt or ""):
-                    box = el.bounding_box()
-                    if box:
-                        page.touchscreen.tap(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
-                        cleared = True
-                        break
-            except Exception:
-                continue
-        if not cleared:
-            # 폴백: 키패드를 닫고 다시 열기 (충전하기 재클릭)
-            print("전체삭제 버튼을 찾지 못해 키패드를 닫고 다시 엽니다.")
-            try:
-                page.locator(".nppfs-keypad .close, .nppfs-keypad .btn-close").first.click(timeout=T(2000))
-            except Exception:
-                pass
-            time.sleep(0.5)
-            try:
-                page.click("button.btn-rec01:visible", timeout=GLOBAL_TIMEOUT)
-                page.wait_for_selector(".nppfs-keypad", state="visible", timeout=GLOBAL_TIMEOUT)
-            except Exception:
-                pass
-        time.sleep(0.5)
+        print(f"[attempt {attempt}] PIN entry incomplete: {tapped}/{len(CHARGE_PIN)}")
+        if attempt == MAX_TAP_ATTEMPTS:
+            page.screenshot(path="charge_pin_failed.png")
+            print(f"PIN entry failed after {MAX_TAP_ATTEMPTS} attempts")
+            return False
+        time.sleep(1)
 
-    if tapped < len(CHARGE_PIN):
-        print(f"PIN entry incomplete after retries: {tapped}/{len(CHARGE_PIN)}")
-        return False
-            
     print("PIN entered. Waiting for confirmation...")
     
     # 결과 확인 로직 강화
