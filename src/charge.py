@@ -184,7 +184,19 @@ def charge_deposit(page: Page, amount: int) -> bool:
 
         print(f"[attempt {attempt}] keypad mapping ready, tapping {len(CHARGE_PIN)} digits")
         tapped = 0
-        for digit in CHARGE_PIN:
+        for i, digit in enumerate(CHARGE_PIN):
+            # 키패드가 숫자 입력마다 재배치/재렌더링될 수 있으므로 매 tap 직전에
+            # 최신 DOM에서 다시 파싱한다. (고정 좌표 tap은 이후 tap이 어긋남)
+            try:
+                fresh = parse_keypad(page)
+                if digit in fresh:
+                    number_map = fresh
+                elif len(fresh) == 10:
+                    # 매핑은 온전한데 이 숫자만 없는特殊情况 — 재시도 루프로 넘긴다
+                    print(f"[attempt {attempt}] digit {digit} not in refreshed map, retrying attempt")
+                    break
+            except Exception as e:
+                print(f"[attempt {attempt}] refresh parse failed: {e}")
             if digit not in number_map:
                 print(f"[attempt {attempt}] digit {digit} not found on keypad")
                 break
